@@ -32,6 +32,9 @@ struct IndexCommand: ParsableCommand {
   @Flag(name: .long, help: "Skip the build step and read an existing IndexStore directly.")
   var indexOnly: Bool = false
 
+  @Option(name: .long, help: "Skip the build step and read the IndexStore at this path, e.g. <DerivedData>/Index.noindex/DataStore from your own xcodebuild run.")
+  var indexStorePath: String?
+
   @Flag(name: .long, help: "Emit v0.2.x opaque symbol display names instead of demangled ones.")
   var noDemangle: Bool = false
 
@@ -48,6 +51,7 @@ struct IndexCommand: ParsableCommand {
       destination: destination,
       cacheDir: cacheDir,
       indexOnly: indexOnly,
+      indexStorePath: indexStorePath,
       symbolVersion: "",
       demangle: !noDemangle
     )
@@ -66,10 +70,23 @@ struct IndexCommand: ParsableCommand {
     destination: String? = nil,
     cacheDir: String?,
     indexOnly: Bool,
+    indexStorePath: String? = nil,
     symbolVersion: String,
     demangle: Bool = true
   ) throws -> Scip_Index {
     let tool = try buildTool ?? BuildBackendDetector.detect(repoPath: repoPath)
+
+    // A store another build wrote is read as is: nothing is built.
+    var givenIndexStorePath: String?
+    if let indexStorePath {
+      let resolved = URL(fileURLWithPath: indexStorePath).standardizedFileURL.path
+      var isDirectory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory), isDirectory.boolValue
+      else {
+        throw BuildError.indexStoreNotFound(path: resolved)
+      }
+      givenIndexStorePath = resolved
+    }
 
     let persistentCache = cacheDir != nil || indexOnly
     let rawCacheDir = cacheDir ?? (repoPath as NSString).appendingPathComponent(".scip-cache")
@@ -84,7 +101,9 @@ struct IndexCommand: ParsableCommand {
       scratchPath = (resolvedCacheDir as NSString).appendingPathComponent("build-scratch")
       databasePath = (resolvedCacheDir as NSString).appendingPathComponent("index-db")
 
-      if indexOnly {
+      if let givenIndexStorePath {
+        indexStorePath = givenIndexStorePath
+      } else if indexOnly {
         guard let foundPath = SwiftPMBuildRunner.findIndexStore(
           underScratchPath: scratchPath,
           configuration: configuration
@@ -109,7 +128,7 @@ struct IndexCommand: ParsableCommand {
       scratchPath = (workDirectory as NSString).appendingPathComponent("scratch")
       databasePath = (workDirectory as NSString).appendingPathComponent("index-db")
 
-      indexStorePath = try produceIndexStore(
+      indexStorePath = try givenIndexStorePath ?? produceIndexStore(
         tool: tool,
         repoPath: repoPath,
         configuration: configuration,
